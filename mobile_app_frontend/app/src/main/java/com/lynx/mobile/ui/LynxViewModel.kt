@@ -15,6 +15,7 @@ import com.lynx.mobile.data.VoiceMessage
 import com.lynx.mobile.data.displayLabel
 import com.lynx.mobile.voice.VoiceRoomManager
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -70,6 +71,7 @@ class LynxViewModel(application: Application) : AndroidViewModel(application) {
 
     private var voiceManager: VoiceRoomManager? = null
     private var voiceFlowJobs: List<Job> = emptyList()
+    private var messagePollJob: Job? = null
 
     val publicChannels: List<Channel>
         get() = _channels.value.filter { it.description != "direct" }
@@ -181,6 +183,8 @@ class LynxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun resetVoiceState() {
+        messagePollJob?.cancel()
+        messagePollJob = null
         voiceFlowJobs.forEach { it.cancel() }
         voiceFlowJobs = emptyList()
         voiceManager?.disconnect()
@@ -189,6 +193,20 @@ class LynxViewModel(application: Application) : AndroidViewModel(application) {
         _voiceTransmitting.value = false
         _voiceActiveSpeakers.value = emptyList()
         _voiceError.value = null
+    }
+
+    private fun startMessagePolling(channelId: String) {
+        messagePollJob?.cancel()
+        messagePollJob = viewModelScope.launch {
+            while (true) {
+                delay(MESSAGE_POLL_INTERVAL_MS)
+                try {
+                    _messages.value = apiClient.api().getMessages(channelId)
+                } catch (_: Exception) {
+                    // Keep polling; avoid overwriting unrelated errors during background refresh.
+                }
+            }
+        }
     }
 
     fun refreshWorkspace() {
@@ -315,6 +333,7 @@ class LynxViewModel(application: Application) : AndroidViewModel(application) {
         )
         manager.connect(channelId)
         refreshMessages(channelId)
+        startMessagePolling(channelId)
     }
 
     fun openDirectMessage(target: User, onReady: (Channel) -> Unit) {
@@ -362,6 +381,13 @@ class LynxViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopPtt() {
-        viewModelScope.launch { voiceManager?.stopPtt() }
+        viewModelScope.launch {
+            voiceManager?.stopPtt()
+            _selectedChannel.value?.uuid?.let { refreshMessages(it) }
+        }
+    }
+
+    companion object {
+        private const val MESSAGE_POLL_INTERVAL_MS = 5_000L
     }
 }

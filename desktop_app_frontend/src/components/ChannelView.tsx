@@ -6,6 +6,13 @@ import { ChannelMembersPanel } from "@/components/channel/ChannelMembersPanel";
 import { channelsApi, type Channel, type VoiceMessage } from "@/api/channels";
 import { Mic, Radio, Users } from "lucide-react";
 
+function formatTalkingStatus(names: string[]): string | null {
+  if (names.length === 0) return null;
+  if (names.length === 1) return `${names[0]} is talking...`;
+  if (names.length === 2) return `${names[0]} and ${names[1]} are talking...`;
+  return `${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} are talking...`;
+}
+
 interface ChannelViewProps {
   channel: Channel;
   currentUserUuid: string;
@@ -66,6 +73,8 @@ export function ChannelView({ channel, currentUserUuid }: ChannelViewProps) {
     };
   }, [startPtt, stopPtt]);
 
+  const talkingStatus = formatTalkingStatus(activeSpeakers.map((s) => s.name));
+
   return (
     <div className="flex flex-col h-full">
       <div className="border-b border-[hsl(var(--border))] p-4 flex items-center justify-between">
@@ -77,11 +86,6 @@ export function ChannelView({ channel, currentUserUuid }: ChannelViewProps) {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          {activeSpeakers.length > 0 && (
-            <div className="text-sm text-[hsl(var(--success))]">
-              {activeSpeakers.map((s) => s.name).join(", ")} speaking
-            </div>
-          )}
           {!isDirect && (
             <Button variant="outline" className="h-8 gap-2" onClick={() => setShowMembers(true)}>
               <Users className="w-4 h-4" />
@@ -90,6 +94,13 @@ export function ChannelView({ channel, currentUserUuid }: ChannelViewProps) {
           )}
         </div>
       </div>
+
+      {talkingStatus && (
+        <div className="border-b border-[hsl(var(--border))] bg-[hsl(var(--success))]/10 px-4 py-2.5 flex items-center justify-center gap-2 text-sm font-medium text-[hsl(var(--success))]">
+          <Mic className="w-4 h-4" />
+          {talkingStatus}
+        </div>
+      )}
 
       {error && <div className="bg-[hsl(var(--destructive))]/10 text-[hsl(var(--destructive))] p-2 text-sm">{error}</div>}
 

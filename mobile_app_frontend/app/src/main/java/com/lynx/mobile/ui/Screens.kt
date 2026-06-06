@@ -943,15 +943,8 @@ fun ConversationScreen(
                 .fillMaxSize()
                 .padding(padding),
         ) {
-            if (activeSpeakers.isNotEmpty()) {
-                Surface(color = MaterialTheme.colorScheme.surfaceVariant) {
-                    Text(
-                        "${activeSpeakers.joinToString()} speaking",
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                        color = Color(0xFF2BAC76),
-                        style = MaterialTheme.typography.labelMedium,
-                    )
-                }
+            formatTalkingStatus(activeSpeakers)?.let { status ->
+                TalkingStatusBanner(status)
             }
 
             voiceError?.let {
@@ -1216,6 +1209,45 @@ private fun HoldToTalkButton(
                 tint = Color.White,
                 modifier = Modifier.size(56.dp),
             )
+        }
+    }
+}
+
+@Composable
+private fun TalkingStatusBanner(status: String) {
+    Surface(color = MaterialTheme.colorScheme.primaryContainer) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.Center,
+        ) {
+            Icon(
+                Icons.Default.Mic,
+                contentDescription = null,
+                tint = Color(0xFF2BAC76),
+                modifier = Modifier.size(18.dp),
+            )
+            Spacer(Modifier.width(8.dp))
+            Text(
+                status,
+                style = MaterialTheme.typography.titleSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onPrimaryContainer,
+            )
+        }
+    }
+}
+
+private fun formatTalkingStatus(names: List<String>): String? {
+    if (names.isEmpty()) return null
+    return when (names.size) {
+        1 -> "${names[0]} is talking..."
+        2 -> "${names[0]} and ${names[1]} are talking..."
+        else -> {
+            val head = names.dropLast(1).joinToString(", ")
+            "$head and ${names.last()} are talking..."
         }
     }
 }

@@ -33,6 +33,7 @@ from api_service.tables import (
     UserLoginTable,
     VoiceMessageTable,
     display_name_for,
+    livekit_name_for,
 )
 from lib.database.database import close_pool, warmup_pool
 from lib.queue import job_queue
@@ -392,7 +393,7 @@ async def get_livekit_token(channel_id: str, current_user: dict = Depends(get_cu
     if not user:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
     try:
-        token = create_livekit_token(current_user["uuid"], display_name_for(user), channel_id)
+        token = create_livekit_token(current_user["uuid"], livekit_name_for(user), channel_id)
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     return LiveKitTokenResponse(

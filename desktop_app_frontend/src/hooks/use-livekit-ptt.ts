@@ -123,6 +123,14 @@ export function useLiveKitPtt(channelId: string | null) {
 
       const payload = new TextEncoder().encode(JSON.stringify({ type: "ptt_start" }));
       await room.localParticipant.publishData(payload, { reliable: true });
+      setActiveSpeakers((prev) => {
+        const identity = room.localParticipant.identity;
+        if (prev.some((s) => s.identity === identity)) return prev;
+        return [
+          ...prev,
+          { identity, name: room.localParticipant.name || identity },
+        ];
+      });
       setIsTransmitting(true);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to start PTT");

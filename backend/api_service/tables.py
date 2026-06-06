@@ -12,6 +12,14 @@ def display_name_for(row: dict[str, Any]) -> str:
     return (row.get("display_name") or row.get("username") or row.get("email") or "").strip()
 
 
+def livekit_name_for(row: dict[str, Any]) -> str:
+    """Short handle shown in PTT talking indicators (prefers username)."""
+    username = (row.get("username") or "").strip()
+    if username:
+        return username
+    return display_name_for(row)
+
+
 class UserLoginTable(Table):
     name: str = "user_login"
     columns: list[Column] = [

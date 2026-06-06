@@ -81,13 +81,11 @@ class VoiceRoomManager(
                         }
                         is RoomEvent.DataReceived -> {
                             val text = event.data.decodeToString()
-                            val name = event.participant?.name ?: event.participant?.identity?.value ?: "Unknown"
+                            val name = participantName(event.participant)
                             if (text.contains("ptt_start")) {
-                                if (!_activeSpeakers.value.contains(name)) {
-                                    _activeSpeakers.value = _activeSpeakers.value + name
-                                }
+                                addSpeaker(name)
                             } else if (text.contains("ptt_end")) {
-                                _activeSpeakers.value = _activeSpeakers.value.filter { it != name }
+                                removeSpeaker(name)
                             }
                         }
                         else -> {}
@@ -137,6 +135,7 @@ class VoiceRoomManager(
 
             liveKitRoom.localParticipant.publishData("{\"type\":\"ptt_start\"}".toByteArray())
             _isTransmitting.value = true
+            localParticipantName()?.let { addSpeaker(it) }
         } catch (e: Exception) {
             _isTransmitting.value = false
             _error.value = e.message ?: "Failed to start talking"
@@ -151,6 +150,7 @@ class VoiceRoomManager(
         if (!_isTransmitting.value) return
 
         _isTransmitting.value = false
+        localParticipantName()?.let { removeSpeaker(it) }
         try {
             val liveKitRoom = room
             liveKitRoom?.localParticipant?.setMicrophoneEnabled(false)
@@ -178,6 +178,26 @@ class VoiceRoomManager(
             recordingFile = null
             context.stopService(Intent(context, VoiceService::class.java))
         }
+    }
+
+    private fun participantName(participant: io.livekit.android.room.participant.Participant?): String {
+        if (participant == null) return "Unknown"
+        return participant.name?.takeIf { it.isNotBlank() }
+            ?: participant.identity?.value
+            ?: "Unknown"
+    }
+
+    private fun localParticipantName(): String? {
+        return participantName(room?.localParticipant).takeIf { it != "Unknown" }
+    }
+
+    private fun addSpeaker(name: String) {
+        if (name.isBlank() || _activeSpeakers.value.contains(name)) return
+        _activeSpeakers.value = _activeSpeakers.value + name
+    }
+
+    private fun removeSpeaker(name: String) {
+        _activeSpeakers.value = _activeSpeakers.value.filter { it != name }
     }
 
     private fun stopLocalRecording() {
