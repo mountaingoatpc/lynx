@@ -1,0 +1,46 @@
+# Node / Bun
+node_modules/
+bun.lock
+
+# Environment files
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[codz]
+*$py.class
+.venv
+venv/
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+
+# Build outputs
+build/
+dist/
+target/
+.vite/
+
+# Tauri
+desktop_app_frontend/src-tauri/target/
+
+# Android
+mobile_app_frontend/.gradle/
+mobile_app_frontend/build/
+mobile_app_frontend/local.properties
+*.apk
+*.aab
+
+# IDE
+.idea/
+.vscode/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Testing
+.coverage
+htmlcov/

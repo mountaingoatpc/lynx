@@ -1,0 +1,183 @@
+version: '3'
+
+tasks:
+  install:
+    desc: Install all dependencies (backend + desktop)
+    cmds:
+      - task: backend:install
+      - task: desktop:install
+
+  backend:install:
+    desc: Install backend dependencies with uv
+    dir: backend
+    cmds:
+      - uv sync --extra dev
+
+  backend:lint:
+    desc: Run ruff linter
+    dir: backend
+    cmds:
+      - uv run ruff check .
+
+  backend:format:
+    desc: Format backend code with ruff
+    dir: backend
+    cmds:
+      - uv run ruff format .
+
+  backend:check:
+    desc: Run lint and format check
+    dir: backend
+    cmds:
+      - uv run ruff check .
+      - uv run ruff format --check .
+
+  api_service:dev:
+    desc: "Run API server locally. Usage: task api_service:dev [ENV=local]"
+    dir: backend
+    dotenv:
+      - '.env.{{.ENV | default "local"}}'
+    cmds:
+      - uv run python -m api_service.api
+
+  ai_service:dev:
+    desc: Run AI service locally
+    dir: backend
+    dotenv:
+      - '.env.{{.ENV | default "local"}}'
+    cmds:
+      - uv run python -m ai_service.app
+
+  retention:dev:
+    desc: Run retention worker locally
+    dir: backend
+    dotenv:
+      - '.env.{{.ENV | default "local"}}'
+    cmds:
+      - uv run python -m retention_worker.worker
+
+  desktop:install:
+    desc: Install desktop dependencies with bun
+    dir: desktop_app_frontend
+    cmds:
+      - bun install
+
+  desktop:dev:
+    desc: Run desktop dev server (Vite)
+    dir: desktop_app_frontend
+    cmds:
+      - bun run dev
+
+  desktop:build:
+    desc: Build desktop web assets
+    dir: desktop_app_frontend
+    cmds:
+      - bun run build
+
+  desktop:tauri:
+    desc: Run Tauri desktop app
+    dir: desktop_app_frontend
+    cmds:
+      - bun run tauri dev
+
+  desktop:check:
+    desc: Run Biome check on desktop
+    dir: desktop_app_frontend
+    cmds:
+      - bun run check
+
+  android:build:
+    desc: Build Android debug APK
+    dir: mobile_app_frontend
+    cmds:
+      - ./gradlew assembleDebug
+
+  android:install:
+    desc: Build and install latest debug APK on emulator or connected device
+    aliases: [android:push]
+    dir: mobile_app_frontend
+    cmds:
+      - |
+        export JAVA_HOME="${JAVA_HOME:-/opt/android-studio/jbr}"
+        export ANDROID_HOME="${ANDROID_HOME:-$HOME/Android/Sdk}"
+        ADB="$ANDROID_HOME/platform-tools/adb"
+        if ! $ADB devices | awk 'NR>1 && $2=="device"{found=1} END{exit !found}'; then
+          echo "No device connected. Start an emulator first (Android Studio → Device Manager)."
+          exit 1
+        fi
+        $ADB wait-for-device
+        echo "Waiting for boot to complete..."
+        until [ "$($ADB shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; do sleep 1; done
+        echo "Installing APK (this will close Lynx if it is already running)..."
+        ./gradlew installDebug
+        echo "Relaunching Lynx..."
+        $ADB shell am start -n com.lynx.mobile/.MainActivity
+
+  dev:up:
+    desc: Start full stack with Docker Compose
+    dir: deploy
+    cmds:
+      - docker compose --env-file .env.example up --build -d
+
+  dev:down:
+    desc: Stop Docker Compose stack
+    dir: deploy
+    cmds:
+      - docker compose down
+
+  dev:logs:
+    desc: Tail Docker Compose logs
+    dir: deploy
+    cmds:
+      - docker compose logs -f
+
+  dev:up:gpu:
+    desc: Start stack with GPU profile for AI service
+    dir: deploy
+    cmds:
+      - docker compose --env-file .env.example -f docker-compose.yml -f docker-compose.gpu.yml up --build -d
+
+  lint:
+    desc: Run all linters
+    cmds:
+      - task: backend:check
+      - task: desktop:check
+
+  db:deploy:
+    desc: "Create database tables. Usage: task db:deploy [ENV=local]"
+    dir: backend
+    dotenv:
+      - '.env.{{.ENV | default "local"}}'
+    cmds:
+      - uv run python scripts/deploy_tables.py
+
+  db:migrate:
+    desc: "Run database migrations (user profile columns, etc.)"
+    dir: backend
+    dotenv:
+      - '.env.{{.ENV | default "local"}}'
+    cmds:
+      - uv run python -c "from scripts.deploy_tables import migrate_user_profile; migrate_user_profile()"
+
+  db:reset:
+    desc: "Drop and recreate all tables (DESTRUCTIVE)"
+    dir: backend
+    dotenv:
+      - '.env.{{.ENV | default "local"}}'
+    cmds:
+      - uv run python scripts/deploy_tables.py --reset
+
+  db:psql:
+    desc: Open interactive psql shell in Docker Postgres (requires task dev:up)
+    dir: deploy
+    interactive: true
+    cmds:
+      - docker compose exec postgres psql -U postgres -d lynx
+
+  test:backend:
+    desc: Run backend tests
+    dir: backend
+    dotenv:
+      - '.env.{{.ENV | default "local"}}'
+    cmds:
+      - uv run pytest tests/ -v
