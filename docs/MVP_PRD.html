@@ -1,0 +1,1629 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8"/>
+<title>Lynx MVP — Product &amp; Engineering Delivery Spec</title>
+<style>
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+         font-size: 11pt; line-height: 1.45; color: #111; max-width: 900px; margin: 24px auto; padding: 0 16px; }
+  h1,h2,h3 { page-break-after: avoid; }
+  table { border-collapse: collapse; width: 100%; margin: 12px 0; font-size: 10pt; }
+  th, td { border: 1px solid #ccc; padding: 6px 8px; vertical-align: top; }
+  th { background: #f3f3f3; }
+  code { background: #f5f5f5; padding: 1px 4px; border-radius: 3px; font-size: 0.92em; }
+  pre { background: #f5f5f5; padding: 10px; overflow-x: auto; font-size: 9pt; }
+  .mermaid { margin: 16px 0; page-break-inside: avoid; }
+  hr { border: none; border-top: 1px solid #ddd; margin: 24px 0; }
+  @media print {
+    body { margin: 0; max-width: none; }
+    a { color: inherit; text-decoration: none; }
+  }
+</style>
+</head>
+<body>
+<h1 id="lynx-mvp-product-engineering-delivery-spec">Lynx MVP — Product &amp; Engineering Delivery Spec</h1>
+<p><strong>Document type:</strong> Product Requirements + Engineering Scope<br />
+<strong>Audience:</strong> Leadership, product, engineering<br />
+<strong>Source of truth (product):</strong> <code>Lynx_Product_Specification_MVP_v2.pdf</code><br />
+<strong>Baseline (code):</strong> current <code>main</code> monorepo (Android, Desktop, FastAPI backend, Docker deploy)<br />
+<strong>Status:</strong> Aligned — leadership walkthrough complete; ready to share  </p>
+<hr />
+<h2 id="1-executive-summary">1. Executive summary</h2>
+<p>Lynx is an <strong>edge-first tactical walkie-talkie</strong> (push-to-talk voice) for Army units in <strong>DDIL</strong> environments (Denied, Degraded, Intermittent, Limited/Latent). <strong>Cloud is not required</strong> for core voice. Soldiers send <strong>voice messages back and forth</strong> like a radio net. <strong>Deep Lattice integration is an MVP requirement</strong> — voice message <strong>metadata</strong> is passed to Lattice concurrently (not on the peer critical path) — but Lynx must keep operating when Lattice is unreachable. <strong>All AI / STT (including Whisper) is future work.</strong> Field clients are <strong>Android</strong>; leaders use the <strong>Lynx Command Center (web app)</strong>. DDIL for bad/spotty networks is in MVP; peer-to-peer without an edge node is <strong>future work</strong>. Encryption stays <strong>simple</strong> in MVP with a <strong>future work</strong> track to harden.</p>
+<h3 id="where-we-are-today">Where we are today</h3>
+<p>We have a working <strong>online voice-comms prototype</strong>:</p>
+<ul>
+<li>Live PTT over LiveKit (Android + Desktop)</li>
+<li>Channel/DM messaging with server-side recording storage (MinIO)</li>
+<li>Server-side transcription + translation (faster-whisper + Argos)</li>
+<li>72-hour server audio retention</li>
+<li>JWT auth, Docker/Podman on-prem deploy</li>
+</ul>
+<h3 id="where-we-must-get-for-mvp">Where we must get for MVP</h3>
+<p>The product spec’s validation bar requires <strong>offline-first durability</strong>: PTT that always records locally, never loses operator traffic on disconnect, auto-syncs when bandwidth returns, Command Center web for leaders, deep Lattice publish (metadata; enrichment concurrent), and continued operation when Lattice is unavailable. <strong>AI transcription and enrichment are future work</strong> (not MVP).</p>
+<p><strong>Rough readiness vs product spec:</strong> ~35% of MVP capabilities are built; the largest gaps are DDIL/offline and Lattice.</p>
+<table>
+<thead>
+<tr>
+<th>Theme</th>
+<th>Today</th>
+<th>MVP target</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Live PTT (good link)</td>
+<td>Built</td>
+<td>Keep + harden</td>
+</tr>
+<tr>
+<td>Deferred / offline voice</td>
+<td>Missing</td>
+<td><strong>Must ship</strong></td>
+</tr>
+<tr>
+<td>Replayable history</td>
+<td>Partial</td>
+<td>Complete on Android + Command Center</td>
+</tr>
+<tr>
+<td>Message status lifecycle</td>
+<td>Partial</td>
+<td>Full operator-visible states</td>
+</tr>
+<tr>
+<td>Battlefield reporting</td>
+<td>N/A for MVP</td>
+<td><strong>Out of MVP</strong> — voice walkie-talkie only (no structured report forms)</td>
+</tr>
+<tr>
+<td>Device / unit management</td>
+<td>Partial</td>
+<td><strong>Device registration + heartbeat in MVP</strong>; units = future</td>
+</tr>
+<tr>
+<td>Lattice</td>
+<td>Plan only</td>
+<td><strong>Deep publish + enrich</strong>; outage-safe</td>
+</tr>
+<tr>
+<td>Local AI</td>
+<td>Server Whisper exists</td>
+<td><strong>All AI / STT = future work</strong> (including Whisper)</td>
+</tr>
+<tr>
+<td>Deploy</td>
+<td>Built</td>
+<td>Edge-box + Command Center web validated</td>
+</tr>
+</tbody>
+</table>
+<h3 id="mvp-architecture-at-a-glance">MVP architecture (at a glance)</h3>
+<p>The <strong>edge box runs the Lynx backend</strong>. Phones talk to that box. Lattice is a parallel side path.</p>
+<div class="mermaid">flowchart TB
+  subgraph Field["Field"]
+    A["Android A<br/>PTT + local outbox"]
+    B["Android B<br/>PTT + local outbox"]
+  end
+
+  subgraph EdgeBox["Edge box = Lynx"]
+    API["Lynx API + Postgres + MinIO"]
+    LK["LiveKit<br/>live PTT when Green"]
+    CC["Command Center<br/>web UI"]
+  end
+
+  Lattice["Lattice<br/>metadata + heartbeats + location"]
+
+  A <-->|"live voice"| LK
+  B <-->|"live voice"| LK
+  A -->|"upload recordings, sync, heartbeat"| API
+  B -->|"upload recordings, sync, heartbeat"| API
+  CC --> API
+  API -.->|"concurrent — does not block peers"| Lattice
+</div>
+<p><strong>Status “Delivered to Lynx”</strong> = the phone finished uploading and Lynx <strong>on the edge box</strong> has stored the message. It is not a second Lynx somewhere else.</p>
+<hr />
+<h2 id="2-how-to-read-this-document">2. How to read this document</h2>
+<p>For each product-spec section we record:</p>
+<ul>
+<li><strong>Spec intent</strong> — what the product requires  </li>
+<li><strong>Current state</strong> — what exists in code today  </li>
+<li><strong>MVP delivery</strong> — exactly what we will ship  </li>
+<li><strong>Out of MVP</strong> — explicitly deferred  </li>
+</ul>
+<p><strong>Status legend</strong></p>
+<table>
+<thead>
+<tr>
+<th>Tag</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>BUILT</strong></td>
+<td>Meets MVP need as-is (minor polish only)</td>
+</tr>
+<tr>
+<td><strong>PARTIAL</strong></td>
+<td>Exists but does not meet MVP bar</td>
+</tr>
+<tr>
+<td><strong>MISSING</strong></td>
+<td>Not in codebase; required for MVP</td>
+</tr>
+<tr>
+<td><strong>DEFER</strong></td>
+<td>Not in MVP delivery commitment</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="3-gap-analysis-by-product-spec-section">3. Gap analysis by product-spec section</h2>
+<h3 id="31-vision-product-goals">3.1 Vision &amp; product goals</h3>
+<table>
+<thead>
+<tr>
+<th>Spec</th>
+<th>Current</th>
+<th>MVP delivery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Edge-first; <strong>cloud not required</strong> for core</td>
+<td><strong>PARTIAL</strong> — clients require reachable API + LiveKit for PTT</td>
+<td>Offline-capable Android (and tablet) PTT with zero cloud; works against local edge node when available</td>
+</tr>
+<tr>
+<td><strong>Lattice integration required</strong></td>
+<td><strong>MISSING</strong></td>
+<td>Ship Lattice publish + inbound alerts/tasks (see §3.5); must not block core voice if Lattice is down</td>
+</tr>
+<tr>
+<td>DDIL as normal mode (bad / spotty networks)</td>
+<td><strong>MISSING</strong></td>
+<td>Link-aware modes (Green / Yellow / Red); deferred voice under degraded links; auto-sync when link returns</td>
+</tr>
+<tr>
+<td>Resilient when backend or Lattice is down</td>
+<td><strong>PARTIAL</strong> / <strong>MISSING</strong></td>
+<td>Core voice continues on-device + local/edge sync; Lattice failures never block messaging</td>
+</tr>
+<tr>
+<td>Simple under stress</td>
+<td><strong>PARTIAL</strong></td>
+<td>One-button PTT; automatic sync; clear status; no manual queue management</td>
+</tr>
+<tr>
+<td>Peer-to-peer without edge node</td>
+<td><strong>MISSING</strong></td>
+<td><strong>Future work</strong> — not in MVP</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Decisions locked (2026-07-16):</strong></p>
+<ol>
+<li><strong>Lattice = MVP requirement</strong> (not “nice to have”). Integration must ship; outages must not break core Lynx.  </li>
+<li><strong>Cloud = not required</strong> for core voice or MVP validation on a closed network.  </li>
+<li><strong>DDIL engineering = in MVP</strong> for degraded / intermittent / limited links (local store, outbox, auto-sync, dual-mode PTT).  </li>
+<li><strong>No peer-to-peer mesh in MVP.</strong> Edge↔Edge assumes a shared local edge node. Phone-to-phone without infrastructure is <strong>future work</strong>.</li>
+</ol>
+<p><strong>MVP commitment:</strong> Operator can press PTT on an edge device with no cloud and either (a) reach teammates via live path through the edge node when link allows, or (b) leave a durable local message that syncs to the edge node later — without operator intervention. Lattice is integrated for C2 exchange when reachable.</p>
+<hr />
+<h3 id="32-voice-messaging-status-partial">3.2 Voice messaging — Status: <strong>PARTIAL</strong></h3>
+<p><strong>Spec intent:</strong> PTT recording, playback, acknowledgements, priority messaging, replayable history, clear message status.</p>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Status</th>
+<th>Evidence today</th>
+<th>MVP delivery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Live PTT</td>
+<td><strong>BUILT</strong></td>
+<td>LiveKit on Android (<code>VoiceRoomManager.kt</code>) + Desktop (<code>use-livekit-ptt.ts</code>); API token minting</td>
+<td>Retain; make non-blocking (PTT must not fail solely because LiveKit is down)</td>
+</tr>
+<tr>
+<td>Record while talking</td>
+<td><strong>BUILT</strong></td>
+<td>MediaRecorder / MediaRecorder + finalize upload</td>
+<td>Persist recording to local durable store before upload attempt</td>
+</tr>
+<tr>
+<td>Replayable history</td>
+<td><strong>PARTIAL</strong></td>
+<td>Desktop replay (<code>MessageList.tsx</code>); Android shows transcript only, no play</td>
+<td>Android audio playback; local cache of recent messages for offline replay</td>
+</tr>
+<tr>
+<td>Message list / history</td>
+<td><strong>BUILT</strong></td>
+<td><code>GET /channels/{id}/messages</code></td>
+<td>Keep; add local mirror</td>
+</tr>
+<tr>
+<td>Acknowledgements</td>
+<td><strong>MISSING</strong></td>
+<td>No ack APIs/tables/UI</td>
+<td>Recipient <strong>Received</strong> + <strong>Played</strong> acks (lightweight)</td>
+</tr>
+<tr>
+<td>Priority messaging</td>
+<td><strong>MISSING</strong></td>
+<td>No priority field</td>
+<td><strong>Future work</strong> — not in MVP</td>
+</tr>
+<tr>
+<td>Operator-visible status</td>
+<td><strong>PARTIAL</strong></td>
+<td>Server: <code>recording</code> → <code>processing</code> → <code>ready</code> → <code>expired</code></td>
+<td>Spec lifecycle (see §3.6)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Decisions locked (2026-07-16):</strong></p>
+<ol>
+<li>Dual-mode PTT + Android replay + Delivered/Played acks + full status UI = <strong>in MVP</strong>.  </li>
+<li><strong>Encryption stays simple for MVP</strong> (TLS in transit; Keystore-backed local at-rest for outbox/audio). Hardened crypto (E2EE / stronger COMSEC) = <strong>future work</strong> (higher priority than items 3–4 below).  </li>
+<li><strong>Priority messaging</strong> (Routine / Priority / full precedence ladder) = <strong>future work</strong>.  </li>
+<li><strong>Rich receipts</strong> beyond Delivered + Played (per-member matrices, wilco/NACK, live-vs-recording heard) = <strong>future work</strong> (after encryption hardening).  </li>
+<li><strong>Web app = Lynx Command Center</strong> for MVP (not a second DDIL field client). Tauri native desktop is not required as a separate product track.  </li>
+<li><strong>Lattice integration</strong> = MVP: soldier voice <strong>metadata</strong> passed to Lattice concurrently (see §3.5). AI/transcripts = future.</li>
+</ol>
+<p><strong>MVP delivery (Voice):</strong></p>
+<ol>
+<li>Dual-mode PTT: <strong>Live when Green</strong>, always <strong>Record locally</strong> — walkie-talkie experience  </li>
+<li>Replay on Android (field) and Command Center web (online history)  </li>
+<li>Acks: <strong>Delivered-to-recipient</strong> + <strong>Played</strong>  </li>
+<li>Full status UI on Android + Command Center  </li>
+</ol>
+<p><strong>Out of MVP / future work (priority order):</strong></p>
+<ol>
+<li><strong>Hardened encryption</strong> (E2EE voice, mutual TLS device certs, stronger at-rest / COMSEC postures)  </li>
+<li><strong>Priority messaging</strong> (Routine/Priority and full military precedence ladder)  </li>
+<li>Fancy receipts beyond Delivered + Played  </li>
+</ol>
+<hr />
+<h3 id="33-what-soldiers-communicate-status-scoped-to-voice">3.3 What soldiers communicate — Status: <strong>SCOPED TO VOICE</strong></h3>
+<p><strong>Product-spec note:</strong> The v2 PDF lists structured “battlefield reporting” types (sightings, casualties, etc.). <strong>MVP does not specify or build those forms.</strong></p>
+<p><strong>Decision locked:</strong> MVP communications are <strong>walkie-talkie voice only</strong> — soldiers send voice messages back and forth on channels. We do not enumerate mission content types in this document or ship structured report composers.</p>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Status</th>
+<th>MVP delivery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Walkie-talkie voice on channels</td>
+<td><strong>PARTIAL</strong></td>
+<td>Dual-mode PTT + durable deferred voice (§3.2)</td>
+</tr>
+<tr>
+<td>Structured battlefield report forms</td>
+<td><strong>MISSING</strong></td>
+<td><strong>Out of MVP / future</strong></td>
+</tr>
+<tr>
+<td>Lattice on soldier traffic</td>
+<td><strong>MISSING</strong></td>
+<td>Voice message metadata + transcripts published and enriched (§3.5)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Out of MVP / future:</strong> Structured report types/forms, map pins, photo/video attachments, voice→structured-report extraction.</p>
+<hr />
+<h3 id="34-device-management-status-partial">3.4 Device management — Status: <strong>PARTIAL</strong></h3>
+<p><strong>Spec intent:</strong> Authentication, device registration, unit/channel assignment, presence, health reporting.</p>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Status</th>
+<th>Evidence</th>
+<th>MVP delivery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>User auth</td>
+<td><strong>BUILT</strong></td>
+<td>Email/password + JWT</td>
+<td>Keep; add refresh/offline token grace for intermittent links</td>
+</tr>
+<tr>
+<td>Channel assignment</td>
+<td><strong>PARTIAL</strong></td>
+<td>Channel members <code>owner</code>/<code>member</code></td>
+<td>Keep existing channels/members (Command Center can manage membership)</td>
+</tr>
+<tr>
+<td>Device registration</td>
+<td><strong>MISSING</strong></td>
+<td>Prefs store URL + token only</td>
+<td><strong>In MVP:</strong> register device ID, model, app version on login — visible in Command Center</td>
+</tr>
+<tr>
+<td>Unit assignment</td>
+<td><strong>MISSING</strong></td>
+<td>Channels only; no Unit entity</td>
+<td><strong>Future work</strong></td>
+</tr>
+<tr>
+<td>Presence</td>
+<td><strong>PARTIAL</strong></td>
+<td>Ephemeral LiveKit “talking now”</td>
+<td>Talking indicator when live; richer presence = future</td>
+</tr>
+<tr>
+<td>Health / heartbeat</td>
+<td><strong>PARTIAL</strong></td>
+<td>Service <code>/health</code> only</td>
+<td><strong>In MVP:</strong> device heartbeat when linked (battery, storage, app version, link grade, <strong>location</strong>); never blocks PTT; <strong>also published to Lattice</strong> (concurrent, non-blocking)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Decisions locked:</strong></p>
+<ol>
+<li><strong>Device registration</strong> = <strong>in MVP</strong> (persistent device identity tied to user/login; visible in Command Center)  </li>
+<li><strong>Unit entity / unit assignment</strong> = <strong>future work</strong> (channels remain the grouping model for MVP)  </li>
+<li><strong>Heartbeat</strong> = <strong>in MVP</strong> — field devices report health when connected; visible in Command Center; <strong>forwarded to Lattice</strong> concurrently  </li>
+<li><strong>Location</strong> = <strong>in MVP</strong> — Android includes device <strong>location</strong> in heartbeat (and in voice-message metadata where applicable); requires location permission on the handset  </li>
+</ol>
+<p><strong>MVP delivery (Device):</strong></p>
+<ol>
+<li>Existing auth + channels/members  </li>
+<li><strong>Device registration</strong> on login (device ID, model, app version)  </li>
+<li>Android <strong>heartbeat</strong> when link allows: battery, storage, app version, link grade, <strong>lat/lon (and accuracy/time when available)</strong>  </li>
+<li>Command Center view of registered devices + latest heartbeats (including last known location)  </li>
+<li>Heartbeats <strong>published to Lattice</strong> (same concurrent/non-blocking pattern as voice metadata)  </li>
+</ol>
+<p><strong>Out of MVP / future:</strong> Unit model; MDM; device certs; geofenced enrollment; full COP presence graph.</p>
+<hr />
+<h3 id="35-lattice-integration-status-missing-plan-only-mvp-required-deep">3.5 Lattice integration — Status: <strong>MISSING</strong> (plan only) — <strong>MVP REQUIRED (DEEP)</strong></h3>
+<p><strong>Spec intent:</strong> Publish observations; receive intel, alerts, tasking; human-in-the-loop; <strong>Lynx continues if Lattice is down</strong>.</p>
+<p><strong>Decision locked:</strong> Lattice is a <strong>core MVP integration</strong>. Lynx publishes <strong>voice-message metadata</strong> (including <strong>device location</strong>) and <strong>device heartbeats</strong> (including <strong>location</strong>) to Lattice <strong>concurrently</strong> — never on the peer critical path. Cloud hosting is not required. Core voice must work when Lattice is unreachable. AI transcripts/enrichment = future.</p>
+<p><strong>Transcription ownership:</strong> Lattice does <strong>not</strong> provide speech-to-text (<strong>STT</strong> = converting voice audio into written text). <strong>All Lynx AI</strong> — on-device STT, edge Whisper, categorization, enrichment models — is <strong>future work</strong>. MVP Lattice publish uses <strong>voice message metadata</strong> and <strong>device heartbeats</strong> (including <strong>location</strong>); transcripts attach later when AI ships.</p>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Status</th>
+<th>Evidence</th>
+<th>MVP delivery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Runtime Lattice client</td>
+<td><strong>MISSING</strong></td>
+<td><code>docs/LATTICE_INTEGRATION.md</code> planning only</td>
+<td>Lattice client against <strong>available sandbox</strong>; config via env</td>
+</tr>
+<tr>
+<td>Publish soldier voice messages</td>
+<td><strong>MISSING</strong></td>
+<td>—</td>
+<td>Publish voice-message <strong>metadata</strong> to Lattice (id, channel, sender, time, status, duration, <strong>device location</strong>, etc.)</td>
+</tr>
+<tr>
+<td>Publish device heartbeats</td>
+<td><strong>MISSING</strong></td>
+<td>—</td>
+<td>Publish heartbeats to Lattice (device id, user, battery, storage, app version, link grade, <strong>location</strong>)</td>
+</tr>
+<tr>
+<td>Lattice enrichment → Lynx</td>
+<td><strong>MISSING</strong></td>
+<td>—</td>
+<td><strong>Future / Command Center only</strong> when enrichment exists; <strong>not</strong> pushed to recipient field devices</td>
+</tr>
+<tr>
+<td>Receive intel / alerts / tasks</td>
+<td><strong>MISSING</strong></td>
+<td>—</td>
+<td>Command Center primary; high-priority alerts sync to Android when link allows (optional ops path — separate from voice peer delivery)</td>
+</tr>
+<tr>
+<td>Human-in-the-loop</td>
+<td><strong>MISSING</strong></td>
+<td>—</td>
+<td>No auto-execution of tasks; operator confirms in Command Center / device UI</td>
+</tr>
+<tr>
+<td>Operate during Lattice outage</td>
+<td>N/A</td>
+<td>—</td>
+<td>Core paths ignore Lattice failures; Lattice publish jobs queue and retry</td>
+</tr>
+</tbody>
+</table>
+<p><strong>MVP delivery (Lattice):</strong></p>
+<ol>
+<li><strong>Outbound voice:</strong> message <strong>metadata</strong> (including phone <strong>location</strong> when available) → Lattice <strong>concurrently</strong> after Delivered to Lynx (never blocks peer delivery)  </li>
+<li><strong>Outbound heartbeat:</strong> device heartbeats → Lattice <strong>concurrently</strong> (never blocks PTT or peer sync)  </li>
+<li><strong>Inbound enrichment / AI text:</strong> <strong>future work</strong> — not required for MVP peer path  </li>
+<li><strong>Inbound ops:</strong> alerts + tasks in Command Center when available; confirmations remain human-driven  </li>
+<li>Outbox/retry for Lattice under intermittent reachback  </li>
+<li>UI: Lattice connected / degraded / unavailable — Lynx core + peer delivery still operate  </li>
+<li>Acceptance: peer walkie-talkie unaffected by Lattice; with Lattice up, voice <strong>events</strong> and <strong>device heartbeats</strong> (with location) appear in Lattice  </li>
+</ol>
+<p><strong>Out of MVP / future — Lynx AI pipeline:</strong></p>
+<p>All transcription and AI enrichment, including:</p>
+<ul>
+<li>On-device STT  </li>
+<li>Edge <strong>Whisper</strong> / faster-whisper (exists in codebase today but <strong>not an MVP delivery commitment</strong>)  </li>
+<li>Categorize / extract / summarize via OSS <strong>LLM</strong> on <strong>TS1</strong> or in-house trained model  </li>
+<li>Attaching transcripts to Lattice entities; Command Center AI views  </li>
+</ul>
+<p><strong>Also future:</strong> Embedded full COP map inside Lynx, voice-driven automatic task creation, Objects CDN media exchange, production Lattice accreditation.</p>
+<hr />
+<h3 id="36-tactical-operation-topology-status-partial">3.6 Tactical operation topology — Status: <strong>PARTIAL</strong></h3>
+<p><strong>Spec intent:</strong> Edge Device ↔ Edge Device; Edge ↔ command surface; command surface bridges to Lattice/C2 when available. UX consistent regardless of connectivity.</p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Status</th>
+<th>MVP delivery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Edge ↔ Edge (same local backend)</td>
+<td><strong>PARTIAL</strong></td>
+<td>Same-subnet live PTT + deferred sync via edge node</td>
+</tr>
+<tr>
+<td>Edge ↔ Command Center</td>
+<td><strong>PARTIAL</strong> — web UI exists</td>
+<td><strong>Lynx Command Center (web app)</strong> for leaders: channels, voice history, devices/locations, Lattice status</td>
+</tr>
+<tr>
+<td>Command Center ↔ Lattice</td>
+<td><strong>MISSING</strong></td>
+<td>Edge box publishes to Lattice and pulls enrichment when path available</td>
+</tr>
+<tr>
+<td>Consistent UX across connectivity</td>
+<td><strong>MISSING</strong></td>
+<td>Same status concepts; link-grade banner on field Android app</td>
+</tr>
+</tbody>
+</table>
+<p><strong>MVP topology (validated configuration):</strong></p>
+<div class="mermaid">flowchart LR
+  A[Android A] --> Edge["Edge box<br/>Lynx stack in Docker/Podman"]
+  B[Android B] --> Edge
+  CC[Command Center web] --> Edge
+  Edge -.->|when reachable| Lattice[Lattice]
+</div>
+<ul>
+<li><strong>Edge box:</strong> Compose stack (API, LiveKit, MinIO, Postgres, Redis; AI optional / not MVP gate)  </li>
+<li><strong>Field clients:</strong> Android (location on heartbeat + voice metadata)  </li>
+<li><strong>Command Center:</strong> web app via nginx  </li>
+<li><strong>Lattice:</strong> concurrent publish of voice metadata + heartbeats (with location)  </li>
+<li><strong>No cloud dependency</strong> for core voice  </li>
+</ul>
+<p><strong>Decisions locked:</strong> Topology above is MVP — shared edge node, Android field clients (with location), Command Center web, Lattice reachback when available. No P2P without edge node.</p>
+<p><strong>Out of MVP / future work:</strong></p>
+<ul>
+<li>Peer-to-peer / phone-to-phone without an edge node  </li>
+<li>Multi-hop mesh radio / DTN Bundle Protocol  </li>
+<li>Automatic multi-site replication fabric  </li>
+<li>Native Tauri desktop as a distinct product track  </li>
+</ul>
+<hr />
+<h3 id="37-offline-ddil-requirements-status-missing-critical-path">3.7 Offline &amp; DDIL requirements — Status: <strong>MISSING</strong> (critical path)</h3>
+<p><strong>Spec intent:</strong> Offline is normal. Never discard messages for connectivity loss. Local store → auto-queue → sync. Priority first. No manual sync. Survive latency, loss, intermittent links, backend and Lattice outages.</p>
+<table>
+<thead>
+<tr>
+<th>Requirement</th>
+<th>Status</th>
+<th>MVP delivery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Local durable storage</td>
+<td><strong>MISSING</strong></td>
+<td>Android Room/SQLite + encrypted files for audio blobs</td>
+</tr>
+<tr>
+<td>Outbox / never discard</td>
+<td><strong>MISSING</strong></td>
+<td>Every PTT written locally first; upload is async</td>
+</tr>
+<tr>
+<td>Auto sync</td>
+<td><strong>MISSING</strong></td>
+<td>Background sync worker; exponential backoff; no user action</td>
+</tr>
+<tr>
+<td>Priority before routine</td>
+<td><strong>MISSING</strong></td>
+<td><strong>Future work</strong> — MVP outbox is FIFO (fair queue order)</td>
+</tr>
+<tr>
+<td>Link / mode awareness</td>
+<td><strong>MISSING</strong></td>
+<td>Green / Yellow / Red classifier driving live vs deferred</td>
+</tr>
+<tr>
+<td>Survive backend outage</td>
+<td><strong>MISSING</strong></td>
+<td>Local compose continues; peers on same edge keep working; phone queues if edge down</td>
+</tr>
+<tr>
+<td>Survive Lattice outage</td>
+<td><strong>MISSING</strong> (N/A)</td>
+<td>Lattice calls isolated; failures logged only</td>
+</tr>
+</tbody>
+</table>
+<p><strong>MVP delivery (DDIL) — non-negotiable:</strong></p>
+<ol>
+<li><strong>Client-minted message UUIDs</strong> — phone creates the message ID at PTT-down so recording does not depend on the server being reachable  </li>
+<li><strong>Local DB + encrypted outbox</strong> on Android — every PTT saved on-device first; outbox drains when link returns  </li>
+<li><strong>Idempotent upsert APIs</strong> — retries of the same message ID do not create duplicates  </li>
+<li><strong>Chunked / resumable audio upload</strong> — replace single base64 finalize as the primary path  </li>
+<li><strong>Link grade UI</strong> (Green / Yellow / Red) + automatic live vs deferred behavior  </li>
+<li><strong>Command Center (web)</strong> consumes synced history/enrichment/admin — not a DDIL field peer; Android is the DDIL-hardened client  </li>
+</ol>
+<p><strong>Decisions locked:</strong> All six DDIL proposals above are <strong>in MVP</strong>, except priority scheduling — sync order is <strong>FIFO</strong> until priority messaging ships (future). <strong>DDIL simulation / stress tooling</strong> (artificial outages, intermittent links, latency, bandwidth limits) is <strong>in MVP</strong> to prove these behaviors.</p>
+<p><strong>Out of MVP / future work:</strong> Peer-to-peer mesh without an edge node; sneakernet/USB sync UI; radio-specific MANET drivers; <strong>priority / precedence queueing</strong>.</p>
+<hr />
+<h3 id="38-message-lifecycle-status-partial">3.8 Message lifecycle — Status: <strong>PARTIAL</strong></h3>
+<p><strong>Decision locked:</strong> Lattice publish/enrichment must <strong>not</strong> sit between peers. Soldiers get messages as soon as Lynx (on the edge box) has them and recipients sync. Lattice runs <strong>concurrently</strong>. For MVP, <strong>do not</strong> push Lattice-enriched content down to recipient field devices — enrichment is for <strong>Command Center</strong> (and Lattice itself). <strong>“Delivered to Lynx”</strong> = stored on the edge-box Lynx backend.</p>
+<div class="mermaid">flowchart TB
+  R[Recorded<br/>saved on phone]
+  Q[Queued<br/>in outbox]
+  U[Uploading<br/>to edge box]
+  L[Delivered to Lynx<br/>stored on edge-box backend]
+
+  R --> Q --> U --> L
+
+  L --> Peer[Delivered to Recipient]
+  Peer --> Played[Played<br/>when listened]
+
+  L -.-> Lattice[Delivered to Lattice<br/>concurrent metadata + location]
+  Lattice -.-> Enrich[Enriched by Lattice<br/>Command Center only — future AI]
+</div>
+<p><strong>Paths:</strong></p>
+<table>
+<thead>
+<tr>
+<th>Path</th>
+<th>Flow</th>
+<th>Role</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Peer (fast / critical)</strong></td>
+<td>Recorded → Queued → Uploading → Delivered to Lynx → Delivered to Recipient → Played</td>
+<td>Soldier-to-soldier delivery</td>
+</tr>
+<tr>
+<td><strong>Lattice (concurrent)</strong></td>
+<td>After Delivered to Lynx → Delivered to Lattice → enrichment for Command Center</td>
+<td>Side path; never blocks peers</td>
+</tr>
+</tbody>
+</table>
+<table>
+<thead>
+<tr>
+<th>State</th>
+<th>Today</th>
+<th>MVP</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Recorded</td>
+<td>Implicit only</td>
+<td>Explicit after local file commit</td>
+</tr>
+<tr>
+<td>Queued</td>
+<td>Missing</td>
+<td>In outbox awaiting link</td>
+</tr>
+<tr>
+<td>Uploading</td>
+<td>Missing (single-shot)</td>
+<td>Transfer in progress / resumable</td>
+</tr>
+<tr>
+<td>Delivered to Lynx</td>
+<td>Approx. <code>ready</code> after AI</td>
+<td>Ack from edge/API after durable store</td>
+</tr>
+<tr>
+<td>Delivered to Recipient</td>
+<td>Missing</td>
+<td>Recipient device ack — <strong>does not wait on Lattice</strong></td>
+</tr>
+<tr>
+<td>Delivered to Lattice</td>
+<td>Missing</td>
+<td>Concurrent after Delivered to Lynx; queued/retry if Lattice down</td>
+</tr>
+<tr>
+<td>Enriched by Lattice</td>
+<td>Missing</td>
+<td>Visible in <strong>Command Center only</strong> for MVP — not sent to recipients</td>
+</tr>
+<tr>
+<td>Timestamps / dedupe / resume</td>
+<td>Partial</td>
+<td>Preserve client timestamp; UUID dedupe; resume uploads</td>
+</tr>
+</tbody>
+</table>
+<p><strong>MVP delivery:</strong> Persist and display peer lifecycle on Android; show Lattice/enrichment states in Command Center. Server model supports both paths without coupling them.</p>
+<hr />
+<h3 id="39-local-ai-data-retention-status-ai-future-retention-mvp">3.9 Local AI &amp; data retention — Status: <strong>AI = FUTURE; retention = MVP</strong></h3>
+<table>
+<thead>
+<tr>
+<th>Capability</th>
+<th>Status</th>
+<th>Evidence</th>
+<th>MVP delivery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>On-device STT</td>
+<td><strong>MISSING</strong></td>
+<td>—</td>
+<td><strong>Future work</strong></td>
+</tr>
+<tr>
+<td>Edge Whisper / faster-whisper</td>
+<td><strong>BUILT</strong> in repo</td>
+<td><code>ai_service/worker.py</code></td>
+<td><strong>Future work</strong> — not an MVP commitment (may remain in stack but not required to pass MVP)</td>
+</tr>
+<tr>
+<td>Translation (Argos)</td>
+<td><strong>BUILT</strong> in repo</td>
+<td>AI worker</td>
+<td><strong>Future work</strong></td>
+</tr>
+<tr>
+<td>Rich backend AI (categorize, LLM on TS1, in-house model)</td>
+<td><strong>MISSING</strong></td>
+<td>—</td>
+<td><strong>Future work</strong></td>
+</tr>
+<tr>
+<td>72h voice age-off</td>
+<td><strong>PARTIAL</strong></td>
+<td>Server retention worker; not local</td>
+<td><strong>In MVP:</strong> local + server audio purge after TTL (default 72h)</td>
+</tr>
+<tr>
+<td>Configurable retention</td>
+<td><strong>PARTIAL</strong></td>
+<td><code>AUDIO_RETENTION_HOURS</code></td>
+<td>Keep env config</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Decision locked:</strong></p>
+<ol>
+<li><strong>All AI enrichment and transcription (including Whisper)</strong> = <strong>future work</strong>. MVP is walkie-talkie voice + DDIL sync + Lattice metadata publish + retention.  </li>
+<li><strong>72-hour audio age-off</strong> = <strong>in MVP</strong> (local + server). Audio is purged after TTL. <strong>Metadata may be retained</strong> after audio purge (who/when/channel/duration/status) for history in Command Center.</li>
+</ol>
+<p><strong>MVP delivery (Retention):</strong></p>
+<ol>
+<li>72h local + server audio age-off (configurable via <code>AUDIO_RETENTION_HOURS</code>)  </li>
+<li>Metadata retained after audio purge  </li>
+</ol>
+<p><strong>Out of MVP / future (AI):</strong></p>
+<ul>
+<li><strong>STT</strong> (speech-to-text): on-device and/or edge Whisper  </li>
+<li>Categorize / extract / summarize (OSS LLM on TS1 or in-house model)  </li>
+<li>Transcripts on Lattice entities; AI views in Command Center  </li>
+<li>Continuous real-time STT streaming  </li>
+</ul>
+<hr />
+<h3 id="310-synchronization-storage-status-partial">3.10 Synchronization &amp; storage — Status: <strong>PARTIAL</strong></h3>
+<table>
+<thead>
+<tr>
+<th>Spec</th>
+<th>Status</th>
+<th>MVP delivery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Conversations stored locally &amp; replayable</td>
+<td><strong>MISSING</strong> / <strong>PARTIAL</strong></td>
+<td>Local message store + audio cache on Android</td>
+</tr>
+<tr>
+<td>Opportunistic sync at best bandwidth</td>
+<td><strong>MISSING</strong></td>
+<td>Adaptive sync (defer large blobs on Yellow)</td>
+</tr>
+<tr>
+<td>Priority → metadata → voice ordering</td>
+<td><strong>MISSING</strong></td>
+<td><strong>Future work</strong> — MVP uses FIFO sync</td>
+</tr>
+<tr>
+<td>Lost connectivity ≠ lost information</td>
+<td><strong>MISSING</strong></td>
+<td>Outbox durability guarantee</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Decisions locked:</strong> §3.10 matches §3.7 DDIL. <strong>Priority messaging = future work.</strong></p>
+<hr />
+<h3 id="311-security-product-principles-status-partial">3.11 Security &amp; product principles — Status: <strong>PARTIAL</strong></h3>
+<table>
+<thead>
+<tr>
+<th>Principle / control</th>
+<th>Status</th>
+<th>MVP delivery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Encrypted communications</td>
+<td><strong>PARTIAL</strong></td>
+<td><strong>Simple for MVP:</strong> TLS / HTTPS-by-default in edge deploy docs</td>
+</tr>
+<tr>
+<td>Authenticated devices</td>
+<td><strong>PARTIAL</strong></td>
+<td><strong>User JWT + device registration</strong> binding (device record on login)</td>
+</tr>
+<tr>
+<td>Message integrity</td>
+<td><strong>PARTIAL</strong></td>
+<td>HTTPS + server authz; content hashes on upload</td>
+</tr>
+<tr>
+<td>Encryption at rest (app-level)</td>
+<td><strong>MISSING</strong></td>
+<td><strong>Simple for MVP:</strong> Keystore-backed local audio/outbox encryption</td>
+</tr>
+<tr>
+<td>Human authority over decisions</td>
+<td>N/A</td>
+<td>Lattice actions require confirmation in Command Center</td>
+</tr>
+<tr>
+<td>Never lose operator information</td>
+<td><strong>MISSING</strong></td>
+<td>Outbox durability (core MVP)</td>
+</tr>
+<tr>
+<td>Offline is normal</td>
+<td><strong>MISSING</strong></td>
+<td>DDIL mode (§3.7)</td>
+</tr>
+<tr>
+<td>Sync automatic</td>
+<td><strong>MISSING</strong></td>
+<td>Background worker</td>
+</tr>
+<tr>
+<td>Edge-first; cloud not required</td>
+<td><strong>PARTIAL</strong></td>
+<td>Topology (§3.6)</td>
+</tr>
+<tr>
+<td>Lattice integrate without depending</td>
+<td><strong>MISSING</strong></td>
+<td>Concurrent metadata publish; isolated failure domain + retry queue</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Decisions locked:</strong> §3.11 simple security baseline for MVP (TLS, JWT, device registration, local Keystore encryption). Hardened crypto = future.</p>
+<p><strong>Out of MVP / future work (priority order):</strong></p>
+<ol>
+<li><strong>Hardened encryption</strong> (E2EE voice, mTLS device certs, stronger COMSEC)  </li>
+<li><strong>Priority messaging</strong> / full military precedence ladder  </li>
+<li>Fancy receipts beyond Delivered + Played  </li>
+<li>EMCON RF profiles; certification tracks  </li>
+</ol>
+<hr />
+<h3 id="312-deployment-status-built-extend-for-field-roles">3.12 Deployment — Status: <strong>BUILT</strong> (extend for field roles)</h3>
+<table>
+<thead>
+<tr>
+<th>Spec</th>
+<th>Status</th>
+<th>MVP delivery</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Self-contained, minimal deps</td>
+<td><strong>BUILT</strong></td>
+<td>Compose stack today</td>
+</tr>
+<tr>
+<td>Containerized portable edge</td>
+<td><strong>BUILT</strong></td>
+<td><code>deploy/</code> + <code>DEPLOY.md</code> (RHEL/Podman)</td>
+</tr>
+<tr>
+<td>Workbench-compatible path</td>
+<td><strong>PARTIAL</strong></td>
+<td>Document Workbench notes if required; Compose primary</td>
+</tr>
+</tbody>
+</table>
+<p><strong>MVP delivery:</strong> One physical (or VM) <strong>edge box</strong> runs the full Lynx container stack. Soldiers’ Androids and the Command Center web UI point at that box. Lattice is used when a path exists. A written bring-up runbook gets a trained operator from “box powered on” to “demo ready” in about 30 minutes or less. No cloud account is required for core voice.</p>
+<p><strong>Decisions locked:</strong> §3.12 deploy model above is MVP.</p>
+<hr />
+<h2 id="4-mvp-scope-lock-what-we-will-deliver">4. MVP scope lock — what we will deliver</h2>
+<h3 id="41-in-scope-committed">4.1 In scope (committed)</h3>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Deliverable</th>
+<th>Primary surfaces</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>D1</td>
+<td><strong>DDIL Android client:</strong> local DB, simple encrypted outbox, client UUIDs, link grade, dual-mode walkie-talkie PTT</td>
+<td>Android</td>
+</tr>
+<tr>
+<td>D2</td>
+<td><strong>Resumable / idempotent sync APIs</strong> for voice messages</td>
+<td>Backend</td>
+</tr>
+<tr>
+<td>D3</td>
+<td><strong>Message lifecycle + Delivered/Played acks</strong></td>
+<td>Backend + Android + Command Center</td>
+</tr>
+<tr>
+<td>D4</td>
+<td><strong>Audio replay on Android</strong> + offline cached replay</td>
+<td>Android</td>
+</tr>
+<tr>
+<td>D5</td>
+<td><strong>Device registration + heartbeat</strong> (incl. <strong>location</strong>) + Command Center device health view; heartbeats <strong>published to Lattice</strong></td>
+<td>Android + Backend + Command Center + Lattice</td>
+</tr>
+<tr>
+<td>D6</td>
+<td><strong>72h local + server audio age-off</strong> (metadata retained)</td>
+<td>Android + retention worker</td>
+</tr>
+<tr>
+<td>D7</td>
+<td><strong>Lynx Command Center (web):</strong> voice history, devices/locations, Lattice status</td>
+<td>Web (<code>desktop_app_frontend</code> via nginx)</td>
+</tr>
+<tr>
+<td>D8</td>
+<td><strong>Lattice integration:</strong> concurrent publish of voice <strong>metadata</strong> (incl. location) + <strong>heartbeats</strong> (incl. location); retry queue; never block peer delivery</td>
+<td>Backend + Command Center</td>
+</tr>
+<tr>
+<td>D9</td>
+<td><strong>Field edge deployment:</strong> one-box Docker/Podman install of the Lynx stack, with a short bring-up runbook, proven in a demo of two Android devices + Command Center (and Lattice when reachable) — no cloud required</td>
+<td>Deploy</td>
+</tr>
+<tr>
+<td>D10</td>
+<td><strong>DDIL simulation / stress tooling:</strong> artificially induce network outages, intermittent links, latency, and bandwidth limits to validate offline outbox, resumable upload, link grade, and peer delivery</td>
+<td>Tooling / test harness</td>
+</tr>
+</tbody>
+</table>
+<h3 id="42-explicitly-out-of-mvp-future-work">4.2 Explicitly out of MVP / future work</h3>
+<p><strong>Post-MVP priority order:</strong></p>
+<ol>
+<li>Hardened encryption (E2EE, mTLS, stronger COMSEC)  </li>
+<li><strong>Priority messaging</strong> (Routine/Priority and full precedence ladder)  </li>
+<li>Fancy receipts beyond Delivered + Played  </li>
+</ol>
+<p><strong>Also future:</strong></p>
+<ul>
+<li><strong>All AI / STT</strong> — on-device transcription, edge <strong>Whisper</strong>, Argos translation, categorize/extract/summarize, OSS LLM on <strong>TS1</strong> or in-house model, transcripts on Lattice  </li>
+<li>Push Lattice enrichment down to recipient field devices (Command Center only when AI exists)  </li>
+<li>Structured battlefield report forms / taxonomies  </li>
+<li><strong>Unit entity / unit assignment</strong> (beyond channels)  </li>
+<li>Peer-to-peer / phone-to-phone without an edge node  </li>
+<li>Multi-hop mesh radio / DTN Bundle Protocol  </li>
+<li>Photos/video attachments; GIS map native  </li>
+<li>Full COP map embedded in Lynx; automatic task execution  </li>
+<li>Native Tauri desktop as a separate product  </li>
+<li>Multi-region active-active replication  </li>
+<li>iOS client  </li>
+</ul>
+<hr />
+<h2 id="5-architecture-delta-engineering-view">5. Architecture delta (engineering view)</h2>
+<h3 id="51-target-message-path-mvp">5.1 Target message path (MVP)</h3>
+<p><strong>Important:</strong> The <strong>edge box</strong> <em>is</em> where the <strong>Lynx backend</strong> runs (API, MinIO, LiveKit, DB).<br />
+<strong>“Delivered to Lynx”</strong> means the upload succeeded and Lynx on that box has stored the message durably — not a second hop to another Lynx.</p>
+<h4 id="topology">Topology</h4>
+<div class="mermaid">flowchart LR
+  subgraph Field
+    A[Android A]
+    B[Android B]
+  end
+
+  subgraph EdgeBox["Edge box = Lynx stack"]
+    API[Lynx API + DB + MinIO]
+    LK[LiveKit]
+    CC[Command Center web]
+  end
+
+  Lattice[Lattice]
+
+  A <-->|PTT live when Green| LK
+  B <-->|PTT live when Green| LK
+  A -->|upload recording + metadata + heartbeat| API
+  B -->|upload / sync| API
+  CC --> API
+  API -.->|concurrent metadata + heartbeats| Lattice
+</div>
+<h4 id="voice-message-lifecycle">Voice message lifecycle</h4>
+<div class="mermaid">sequenceDiagram
+  participant Phone as Android phone
+  participant Edge as Edge box<br/>Lynx backend
+  participant Peer as Other Android
+  participant Lat as Lattice
+
+  Phone->>Phone: PTT down — mint UUID, record locally
+  Note over Phone: LiveKit live audio only if link is Green
+  Phone->>Phone: PTT up — Recorded, then Queued in outbox
+
+  Phone->>Edge: Upload chunks when link allows (Uploading)
+  Edge->>Edge: Store audio + metadata durably
+  Note over Edge: Status: Delivered to Lynx<br/>(means: Lynx on edge box has it)
+
+  par Fast peer path
+    Edge->>Peer: Sync / deliver message
+    Peer-->>Edge: Ack Delivered / Played
+  and Concurrent Lattice path
+    Edge-->>Lat: Publish metadata + location
+    Note over Lat: Does not block peer delivery
+  end
+</div>
+<h4 id="device-heartbeat">Device heartbeat</h4>
+<div class="mermaid">sequenceDiagram
+  participant Phone as Android phone
+  participant Edge as Edge box<br/>Lynx backend
+  participant CC as Command Center
+  participant Lat as Lattice
+
+  loop On an interval when connected
+    Phone->>Phone: Read battery, storage, link grade, location
+    Phone->>Edge: Heartbeat
+    Edge->>CC: Show device health + last location
+    Edge-->>Lat: Publish heartbeat + location (concurrent)
+  end
+</div>
+<h3 id="52-major-engineering-workstreams">5.2 Major engineering workstreams</h3>
+<table>
+<thead>
+<tr>
+<th>Workstream</th>
+<th>Owns</th>
+<th>Depends on</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>WS1 — Android DDIL core</strong></td>
+<td>Local store, outbox, link classifier, dual-mode PTT</td>
+<td>—</td>
+</tr>
+<tr>
+<td><strong>WS2 — Sync API</strong></td>
+<td>Idempotent upsert, resumable upload, acks</td>
+<td>WS1 contract</td>
+</tr>
+<tr>
+<td><strong>WS3 — Device registration + heartbeat</strong></td>
+<td>Device registry, location-aware telemetry, Command Center device view, Lattice heartbeat publish</td>
+<td>WS2</td>
+</tr>
+<tr>
+<td><strong>WS4 — Command Center + Lattice</strong></td>
+<td>Web command UX; concurrent voice-metadata + heartbeat publish (with location); outage isolation</td>
+<td>WS2, WS3</td>
+</tr>
+<tr>
+<td><strong>WS5 — Hardening &amp; demo deploy</strong></td>
+<td>Simple TLS profile, retention local+server, validation script</td>
+<td>All</td>
+</tr>
+<tr>
+<td><strong>WS6 — DDIL simulation tooling</strong></td>
+<td>Network fault injection (outage, intermittent, latency, bandwidth cap); scripts/runbooks to stress outbox, resumable upload, link grade</td>
+<td>WS1, WS2</td>
+</tr>
+</tbody>
+</table>
+<p><em>(AI / Whisper / STT workstream = post-MVP)</em></p>
+<h3 id="53-existing-assets-we-keep">5.3 Existing assets we keep</h3>
+<ul>
+<li>LiveKit live path (Green mode)  </li>
+<li>Channels / members / DMs  </li>
+<li>MinIO + Redis (+ AI worker may remain in compose but is <strong>not</strong> an MVP acceptance gate)  </li>
+<li>Web frontend as <strong>Command Center</strong> (nginx-served; Tauri optional/non-primary)  </li>
+<li>Docker/Podman on-prem packaging  </li>
+</ul>
+<h3 id="54-existing-patterns-we-change">5.4 Existing patterns we change</h3>
+<table>
+<thead>
+<tr>
+<th>Today</th>
+<th>MVP change</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>messages/start</code> before record</td>
+<td>Client UUID; upsert after local commit</td>
+</tr>
+<tr>
+<td>Base64 finalize body</td>
+<td>Chunked/resumable binary upload</td>
+</tr>
+<tr>
+<td>Server-only message truth</td>
+<td>Device local store is operator truth until synced</td>
+</tr>
+<tr>
+<td>Status: recording/processing/ready</td>
+<td>Spec lifecycle states (+ mapping layer)</td>
+</tr>
+<tr>
+<td>Android transcript-only history</td>
+<td>Full replay + status + acks</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="6-mvp-validation-acceptance-tests">6. MVP validation (acceptance tests)</h2>
+<p>Mapped to product-spec §11. All must pass on a closed network (no cloud) unless noted.</p>
+<table>
+<thead>
+<tr>
+<th>#</th>
+<th>Acceptance test</th>
+<th>Pass criteria</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>V1</td>
+<td>Two Army Edge Devices exchange PTT</td>
+<td>Live (Green) and/or deferred delivery within same edge node</td>
+</tr>
+<tr>
+<td>V2</td>
+<td>Conversations replayable</td>
+<td>Both devices can play historical audio while online; after airplane-mode recording, replay locally</td>
+</tr>
+<tr>
+<td>V3</td>
+<td>Local storage survives disconnect</td>
+<td>Kill network mid-queue; reopen app; messages still present</td>
+</tr>
+<tr>
+<td>V4</td>
+<td>Auto-sync after bandwidth returns</td>
+<td>Restore network; outbox drains without user action; statuses advance</td>
+</tr>
+<tr>
+<td>V5</td>
+<td><em>(removed from MVP)</em> On-device / Whisper transcription</td>
+<td><strong>Future work</strong> — not required to pass MVP</td>
+</tr>
+<tr>
+<td>V6</td>
+<td>72h age-off</td>
+<td>Audio removed locally and on server after TTL; metadata policy documented</td>
+</tr>
+<tr>
+<td>V7</td>
+<td>Command Center ↔ Lattice</td>
+<td>Concurrent publish of voice metadata + heartbeats (with location) after Lynx has them; peer delivery does not wait on Lattice</td>
+</tr>
+<tr>
+<td>V8</td>
+<td>Lattice outage</td>
+<td>Break Lattice path; PTT + peer sync + local heartbeat ingest unaffected; Lattice jobs remain queued</td>
+</tr>
+<tr>
+<td>V9</td>
+<td>One-box deploy</td>
+<td>Compose bring-up works for the demo</td>
+</tr>
+<tr>
+<td>V11</td>
+<td>Acks</td>
+<td>Recipient sees Delivered / Played</td>
+</tr>
+<tr>
+<td>V12</td>
+<td>Device + heartbeat</td>
+<td>Register on login; heartbeat + location in Command Center and Lattice</td>
+</tr>
+<tr>
+<td>V13</td>
+<td>Voice metadata → Lattice</td>
+<td>Includes location when available; concurrent with peer delivery</td>
+</tr>
+<tr>
+<td>V14</td>
+<td><strong>DDIL stress tooling</strong></td>
+<td>Tooling can induce at least: full outage, intermittent connect/disconnect, added latency, and bandwidth throttle against phone↔edge path</td>
+</tr>
+<tr>
+<td>V15</td>
+<td><strong>DDIL stress validation</strong></td>
+<td>Under induced faults: messages are not lost; outbox drains after recovery; uploads resume; statuses remain correct (ties to V3/V4 under automation)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Note:</strong> V10 (priority sync) removed from MVP — future work.</p>
+<hr />
+<h2 id="7-current-vs-mvp-scoreboard">7. Current vs MVP scoreboard</h2>
+<table>
+<thead>
+<tr>
+<th>Product area</th>
+<th>Now</th>
+<th>MVP</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Live PTT</td>
+<td>●●●●○</td>
+<td>●●●●●</td>
+</tr>
+<tr>
+<td>Offline / DDIL</td>
+<td>○○○○○</td>
+<td>●●●●●</td>
+</tr>
+<tr>
+<td>DDIL stress tooling</td>
+<td>○○○○○</td>
+<td>●●●●○</td>
+</tr>
+<tr>
+<td>Replay (Android)</td>
+<td>●○○○○</td>
+<td>●●●●●</td>
+</tr>
+<tr>
+<td>Status / Acks</td>
+<td>●○○○○</td>
+<td>●●●●○</td>
+</tr>
+<tr>
+<td>Battlefield reports</td>
+<td>○○○○○</td>
+<td>○○○○○ (deferred — voice only)</td>
+</tr>
+<tr>
+<td>Device / unit mgmt</td>
+<td>●●○○○</td>
+<td>●●●●○ (registration + heartbeat + location; units later)</td>
+</tr>
+<tr>
+<td>Local (on-device) AI</td>
+<td>○○○○○</td>
+<td>○○○○○ (all AI future, including Whisper)</td>
+</tr>
+<tr>
+<td>Server AI + 72h retention</td>
+<td>●●●●○</td>
+<td>●●●○○ (retention in MVP; AI future)</td>
+</tr>
+<tr>
+<td>Lattice</td>
+<td>○○○○○</td>
+<td>●●●●○ (metadata + heartbeats + location; sandbox available; outage-safe)</td>
+</tr>
+<tr>
+<td>Edge deploy</td>
+<td>●●●●○</td>
+<td>●●●●●</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Decisions locked:</strong> Scoreboard reflects agreed MVP scope.</p>
+<hr />
+<h2 id="8-risks-dependencies">8. Risks &amp; dependencies</h2>
+<table>
+<thead>
+<tr>
+<th>Risk</th>
+<th>Impact</th>
+<th>Mitigation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>LiveKit poor on high-latency links</td>
+<td>Live PTT unusable in Yellow/Red</td>
+<td>Dual-mode; deferred is default outside Green</td>
+</tr>
+<tr>
+<td>Scope creep into peer mesh / DTN</td>
+<td>Slips MVP</td>
+<td>Explicitly future work; MVP assumes shared edge node</td>
+</tr>
+<tr>
+<td>Base64 upload already fragile on limited bandwidth</td>
+<td>Sync failures</td>
+<td>Resumable upload is early WS2 priority; prove with DDIL stress tooling (D10)</td>
+</tr>
+<tr>
+<td>DDIL behavior hard to demo manually</td>
+<td>Missed edge cases</td>
+<td>Dedicated fault-injection tooling (outage / intermittent / latency / throttle)</td>
+</tr>
+</tbody>
+</table>
+<p><strong>Note:</strong> Lattice <strong>sandbox access is available</strong> — not a schedule blocker. Integrate against the real sandbox early; still keep outage isolation + retry queue so production Lattice downtime never blocks peer voice (V8).</p>
+<p><strong>Decisions locked:</strong> Risk list above; sandbox is not a blocker.</p>
+<hr />
+<h2 id="9-leadership-decision-asks">9. Leadership decision asks</h2>
+<h3 id="locked">Locked</h3>
+<p><strong>§3.1 Vision</strong></p>
+<ul>
+<li>Lattice integration = <strong>MVP required</strong>; core must work when Lattice is down  </li>
+<li>Cloud hosting = <strong>not required</strong>  </li>
+<li>DDIL for bad/spotty networks = <strong>in MVP</strong>  </li>
+<li>Peer-to-peer without edge node = <strong>future work</strong></li>
+</ul>
+<p><strong>§3.2 Voice + clients + crypto</strong></p>
+<ul>
+<li>Dual-mode PTT, Android replay, Delivered/Played = <strong>in MVP</strong>  </li>
+<li><strong>Priority messaging</strong> = <strong>future work</strong>  </li>
+<li>Encryption = <strong>simple in MVP</strong>; harden later  </li>
+<li>Fancy receipts = <strong>future</strong>  </li>
+<li><strong>Command Center = web app</strong> for leaders; Tauri not a separate MVP product  </li>
+</ul>
+<p><strong>§3.3 Communications</strong> — walkie-talkie <strong>voice only</strong> (no structured report forms)</p>
+<p><strong>§3.4 Device</strong> — registration + heartbeat <strong>with location</strong> in MVP; heartbeats → Lattice; units = future  </p>
+<p><strong>§3.5 Lattice + AI</strong></p>
+<ul>
+<li>Concurrent publish of voice <strong>metadata</strong> + <strong>heartbeats</strong> (both include <strong>location</strong>); never blocks peers  </li>
+<li><strong>Lattice sandbox available</strong> — not a blocker  </li>
+<li><strong>All AI / STT including Whisper</strong> = <strong>future work</strong>  </li>
+<li>Enrichment to recipients = future  </li>
+</ul>
+<p><strong>§3.6 Topology</strong> — edge box (= Lynx backend) + Android + Command Center web + Lattice; no P2P  </p>
+<p><strong>§3.7 DDIL</strong> — outbox, client UUIDs, resumable upload, link grade, FIFO; <strong>DDIL stress tooling in MVP</strong>  </p>
+<p><strong>§3.8 Lifecycle</strong> — peer path fast; Lattice concurrent  </p>
+<p><strong>§3.9</strong> — <strong>72h audio age-off</strong>; metadata retained; all AI future  </p>
+<p><strong>§3.10–3.11</strong> — sync with §3.7; simple TLS/JWT/device registration/Keystore  </p>
+<p><strong>§3.12 / D9</strong> — one-box field edge deploy + runbook + demo  </p>
+<p><strong>D10</strong> — DDIL simulation/stress tooling  </p>
+<p><strong>§6–8</strong> — acceptance tests, scoreboard, and risks locked  </p>
+<h3 id="still-open">Still open</h3>
+<p><em>(none — walkthrough complete)</em></p>
+<hr />
+<h2 id="10-document-control">10. Document control</h2>
+<table>
+<thead>
+<tr>
+<th>Field</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Product spec</td>
+<td>Lynx Product Specification (MVP) v2</td>
+</tr>
+<tr>
+<td>Engineering baseline</td>
+<td>Lynx monorepo <code>main</code></td>
+</tr>
+<tr>
+<td>Related</td>
+<td><code>AGENTS.md</code>, <code>docs/LATTICE_INTEGRATION.md</code>, <code>deploy/DEPLOY.md</code></td>
+</tr>
+<tr>
+<td>Next step after approval</td>
+<td>Break §5.2 workstreams (WS1–WS6) into milestones / tickets</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<h2 id="11-glossary">11. Glossary</h2>
+<table>
+<thead>
+<tr>
+<th>Term</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>Ack / acknowledgement</strong></td>
+<td>Confirmation that a message reached a recipient device (<strong>Delivered</strong>) or was listened to (<strong>Played</strong>).</td>
+</tr>
+<tr>
+<td><strong>Argos Translate</strong></td>
+<td>Open-source offline translation library used today on the Lynx AI worker.</td>
+</tr>
+<tr>
+<td><strong>At-rest encryption</strong></td>
+<td>Protecting data while stored on disk (e.g. local audio/outbox on the phone), as opposed to only while in transit.</td>
+</tr>
+<tr>
+<td><strong>C2</strong></td>
+<td>Command and control — systems and processes leaders use to direct forces; Lattice is a C2/COP integration target.</td>
+</tr>
+<tr>
+<td><strong>CDN</strong></td>
+<td>Content Delivery Network — Lattice <strong>Objects</strong> distribute binary files across the Lattice mesh.</td>
+</tr>
+<tr>
+<td><strong>Channel</strong></td>
+<td>A Lynx voice group (like a radio net or chat room) that members PTT into.</td>
+</tr>
+<tr>
+<td><strong>Command Center</strong></td>
+<td>The Lynx <strong>web app</strong> for leaders: voice history, device health, Lattice enrichment — not the field handset app.</td>
+</tr>
+<tr>
+<td><strong>COMSEC</strong></td>
+<td>Communications security — protecting the confidentiality and integrity of communications (broader/harder than simple TLS).</td>
+</tr>
+<tr>
+<td><strong>Compose / Docker Compose</strong></td>
+<td>Tooling to run the multi-container Lynx edge stack (API, LiveKit, MinIO, etc.) on one host.</td>
+</tr>
+<tr>
+<td><strong>COP</strong></td>
+<td>Common Operational Picture — shared battlespace view; Lattice’s core product surface.</td>
+</tr>
+<tr>
+<td><strong>DDIL</strong></td>
+<td>Denied, Degraded, Intermittent, Limited (or Latent) — contested/poor networking conditions.</td>
+</tr>
+<tr>
+<td><strong>Deferred voice</strong></td>
+<td>Record locally and sync later when the link is bad; opposite of live real-time PTT.</td>
+</tr>
+<tr>
+<td><strong>DM</strong></td>
+<td>Direct message — one-to-one channel between two users.</td>
+</tr>
+<tr>
+<td><strong>DTN</strong></td>
+<td>Delay/Disruption Tolerant Networking — store-and-forward networking for extreme disconnects (future).</td>
+</tr>
+<tr>
+<td><strong>Dual-mode PTT</strong></td>
+<td>Live PTT when the link is good (<strong>Green</strong>), always also recording locally for deferred delivery.</td>
+</tr>
+<tr>
+<td><strong>E2EE</strong></td>
+<td>End-to-end encryption — only endpoints can decrypt content; servers cannot read plaintext (future hardening).</td>
+</tr>
+<tr>
+<td><strong>Edge device</strong></td>
+<td>Field Android handset used by a soldier for walkie-talkie voice.</td>
+</tr>
+<tr>
+<td><strong>Edge node / edge box</strong></td>
+<td>Local server running the Lynx Docker stack near the unit (no cloud required).</td>
+</tr>
+<tr>
+<td><strong>EMCON</strong></td>
+<td>Emissions control — restricting RF transmissions so the unit is harder to detect (future).</td>
+</tr>
+<tr>
+<td><strong>Enrichment</strong></td>
+<td>Extra context Lattice (or future Lynx AI) attaches to a voice message — tags, related entities, recommended actions, etc.</td>
+</tr>
+<tr>
+<td><strong>FIFO</strong></td>
+<td>First in, first out — MVP outbox sends messages in the order they were recorded (no priority jump-the-queue).</td>
+</tr>
+<tr>
+<td><strong>DDIL stress tooling</strong></td>
+<td>Test harness that artificially creates bad networks (outages, intermittent links, high latency, low bandwidth) to prove Lynx DDIL behavior.</td>
+</tr>
+<tr>
+<td><strong>FLASH / IMMEDIATE / PRIORITY / ROUTINE</strong></td>
+<td>Example military <strong>precedence</strong> (urgency) levels. <strong>Not in MVP</strong> — priority messaging is future work.</td>
+</tr>
+<tr>
+<td><strong>Green / Yellow / Red</strong></td>
+<td>Lynx <strong>link grade</strong>: good enough for live PTT / degraded / effectively offline.</td>
+</tr>
+<tr>
+<td><strong>Heartbeat</strong></td>
+<td>Periodic device health report (battery, storage, app version, link grade, <strong>location</strong>) to the edge backend / Command Center, and <strong>published to Lattice</strong> concurrently.</td>
+</tr>
+<tr>
+<td><strong>Human-in-the-loop</strong></td>
+<td>A person must confirm Lattice tasks/actions; Lynx does not auto-execute command decisions.</td>
+</tr>
+<tr>
+<td><strong>Idempotent upsert</strong></td>
+<td>Upload/create that can be safely retried — same message ID will not create duplicates.</td>
+</tr>
+<tr>
+<td><strong>JWT</strong></td>
+<td>JSON Web Token — credential issued after login, sent by clients to authenticate API calls.</td>
+</tr>
+<tr>
+<td><strong>Keystore</strong></td>
+<td>Android secure key storage used to protect local encryption keys for outbox/audio.</td>
+</tr>
+<tr>
+<td><strong>Lattice</strong></td>
+<td>Anduril’s C2/COP platform; Lynx publishes voice events into it and receives enrichment/alerts/tasks.</td>
+</tr>
+<tr>
+<td><strong>Lattice Objects</strong></td>
+<td>Lattice API for uploading/distributing binary files (e.g. optional audio clips) — not a transcription service.</td>
+</tr>
+<tr>
+<td><strong>LLM</strong></td>
+<td>Large Language Model — used in <strong>future</strong> Lynx backend AI (categorize/summarize/etc.), e.g. on TS1.</td>
+</tr>
+<tr>
+<td><strong>LiveKit</strong></td>
+<td>Real-time audio (WebRTC) server Lynx uses for live walkie-talkie when the link is Green.</td>
+</tr>
+<tr>
+<td><strong>Location (MVP)</strong></td>
+<td>Geographic position of the Android device (typically lat/lon + accuracy + timestamp) included in heartbeats and voice-message metadata; published to Lynx and Lattice. Requires handset location permission.</td>
+</tr>
+<tr>
+<td><strong>MANET</strong></td>
+<td>Mobile Ad hoc Network — devices forming a mesh without fixed infrastructure (future).</td>
+</tr>
+<tr>
+<td><strong>MDM</strong></td>
+<td>Mobile Device Management — enterprise control of phones (future).</td>
+</tr>
+<tr>
+<td><strong>MinIO</strong></td>
+<td>S3-compatible object storage used by Lynx for voice recordings on the edge node.</td>
+</tr>
+<tr>
+<td><strong>mTLS</strong></td>
+<td>Mutual TLS — both client and server present certificates (future device auth hardening).</td>
+</tr>
+<tr>
+<td><strong>MVP</strong></td>
+<td>Minimum Viable Product — the scoped first shippable Lynx delivery defined by this document.</td>
+</tr>
+<tr>
+<td><strong>nginx</strong></td>
+<td>Reverse proxy that serves the Command Center web UI and routes <code>/api</code> to the Lynx API.</td>
+</tr>
+<tr>
+<td><strong>OSS</strong></td>
+<td>Open-source software.</td>
+</tr>
+<tr>
+<td><strong>Outbox</strong></td>
+<td>Local durable queue of messages waiting to upload/sync when connectivity returns.</td>
+</tr>
+<tr>
+<td><strong>Peer-to-peer / P2P</strong></td>
+<td>Phones talking directly without an edge node — <strong>out of MVP / future</strong>.</td>
+</tr>
+<tr>
+<td><strong>Podman</strong></td>
+<td>Container runtime alternative to Docker, often used on RHEL.</td>
+</tr>
+<tr>
+<td><strong>Precedence ladder</strong></td>
+<td>Ordered urgency classes for traffic (full FLASH→ROUTINE set is future; MVP has two levels).</td>
+</tr>
+<tr>
+<td><strong>Priority (future)</strong></td>
+<td>Higher-urgency voice message; would sync before routine when bandwidth is limited. <strong>Out of MVP.</strong></td>
+</tr>
+<tr>
+<td><strong>PTT</strong></td>
+<td>Push-to-talk — hold to speak, release to stop (walkie-talkie behavior).</td>
+</tr>
+<tr>
+<td><strong>Redis</strong></td>
+<td>In-memory data store; Lynx uses it as a job queue (e.g. transcription jobs).</td>
+</tr>
+<tr>
+<td><strong>Resumable upload</strong></td>
+<td>Transfer that can continue after interruption instead of restarting the whole file.</td>
+</tr>
+<tr>
+<td><strong>RHEL</strong></td>
+<td>Red Hat Enterprise Linux — common on-prem OS for edge deploy.</td>
+</tr>
+<tr>
+<td><strong>Room (LiveKit)</strong></td>
+<td>LiveKit audio session, typically one per Lynx channel.</td>
+</tr>
+<tr>
+<td><strong>Routine (future)</strong></td>
+<td>Normal-urgency voice message vs priority. <strong>Out of MVP</strong> — MVP treats all messages equally (<strong>FIFO</strong>).</td>
+</tr>
+<tr>
+<td><strong>SQLite / Room</strong></td>
+<td>On-device local database (Android Room wraps SQLite) for offline message storage.</td>
+</tr>
+<tr>
+<td><strong>STT</strong></td>
+<td>Speech-to-text — converting voice audio into written words (a transcript). <strong>All STT/AI is future work for Lynx MVP</strong>; Lattice does not provide STT.</td>
+</tr>
+<tr>
+<td><strong>Tauri</strong></td>
+<td>Toolkit for packaging a web UI as a native desktop app — not required as a separate MVP product.</td>
+</tr>
+<tr>
+<td><strong>TLS / HTTPS</strong></td>
+<td>Transport encryption for data in transit (simple MVP security baseline).</td>
+</tr>
+<tr>
+<td><strong>Transcript</strong></td>
+<td>Text produced from a voice recording via STT.</td>
+</tr>
+<tr>
+<td><strong>TS1</strong></td>
+<td>Target field compute machine class for deploying future open-source / in-house AI models.</td>
+</tr>
+<tr>
+<td><strong>TTL</strong></td>
+<td>Time to live — how long audio remains before age-off (default 72 hours).</td>
+</tr>
+<tr>
+<td><strong>UUID</strong></td>
+<td>Universally Unique Identifier — client-minted message IDs so offline recording does not need the server first.</td>
+</tr>
+<tr>
+<td><strong>WebRTC</strong></td>
+<td>Browser/mobile real-time media protocol used under LiveKit for live audio.</td>
+</tr>
+<tr>
+<td><strong>Whisper</strong></td>
+<td>OpenAI’s speech recognition model family (Lynx codebase has <strong>faster-whisper</strong>). <strong>STT/Whisper = future work</strong> for MVP delivery — not required to ship MVP.</td>
+</tr>
+</tbody>
+</table>
+<hr />
+<p><em>This document is the engineering delivery contract for MVP. Changes to In/Out scope require an explicit revision.</em></p>
+<script src="https://cdn.jsdelivr.net/npm/mermaid@10/dist/mermaid.min.js"></script>
+<script>
+  mermaid.initialize({ startOnLoad: true, theme: 'neutral' });
+</script>
+</body>
+</html>
